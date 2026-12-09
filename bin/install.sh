@@ -2366,7 +2366,7 @@ export uid
 export apikey
 hostname=$(shuf /usr/share/dict/american-english | head -1 | sed 's/[^a-z]//g')
 export hostname
-export sensor_name=dshield-$uid-$myversion
+export sensorname=dshield-$uid-$myversion
 fake1=$(shuf -i 1-255 -n 1)
 fake2=$(shuf -i 1-255 -n 1)
 fake3=$(shuf -i 1-255 -n 1)
@@ -2390,8 +2390,12 @@ else
     export cowriebatchsize=20
     export cowriedebug=False    
 fi
-dsudorun "chmod 1777 ${COWRIEDIR}/etc"
-dsudorun "cat ..${COWRIEDIR}/cowrie.cfg | envsubst > ${COWRIEDIR}/etc/cowrie.cfg"
+run "envsubst < ..${COWRIEDIR}/cowrie.cfg | sudo tee ${COWRIEDIR}/etc/cowrie.cfg > /dev/null"
+# shellcheck disable=SC2181
+if [ ${?} -ne 0 ] || ! sudo grep -q '^userid = [0-9]' ${COWRIEDIR}/etc/cowrie.cfg; then
+  outlog "Error writing ${COWRIEDIR}/etc/cowrie.cfg. See ${LOGFILE} for details."
+  exit 9
+fi
 
 # make output of simple text commands more real
 
