@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 logger = logging.getLogger(f"main.{__name__}")
 
 # Public IP lookup used at agent start-up (see getmyip()).
-MYIP_URL = 'https://www.dshield.org/api/myip?json'
+# must use www4 to avoid IPv6 responses.
+MYIP_URL = 'https://www4.dshield.org/api/myip?json'
 
 # Seconds requests waits for the myip API (applied to the connect and to the
 # read separately). This was 5 s. Some sensors see the API answer in ~5.8 s,
