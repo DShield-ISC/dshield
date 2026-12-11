@@ -4,6 +4,7 @@ import time
 import hmac
 import hashlib
 import base64
+import ipaddress
 import os
 import sys
 import socket
@@ -15,10 +16,22 @@ import threading
 from collections import deque
 from threading import Lock, Timer, Event
 from concurrent.futures import ThreadPoolExecutor, Future
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(f"main.{__name__}")
+
+# Public IP lookup used at agent start-up (see getmyip()).
+MYIP_URL = 'https://www.dshield.org/api/myip?json'
+
+# Seconds requests waits for the myip API (applied to the connect and to the
+# read separately). This was 5 s. Some sensors see the API answer in ~5.8 s,
+# so the lookup timed out on every attempt and the agent never started
+# (issue #336). 20 s leaves headroom without holding up start-up for long.
+MYIP_TIMEOUT = 20
+
+# Last-resort address when neither the API nor dshield.ini gives a usable one.
+MYIP_LAST_RESORT = '127.0.0.1'
 
 class Agent:
     """
@@ -202,30 +215,120 @@ class Agent:
 
     def getmyip(self) -> str:
         """
-        Retrieves the public IP address of the agent from the DShield API.
+        Works out the sensor's public IPv4 address. Called once, from start().
+
+        The result is stored in self.my_ip and used in two places:
+          - as the 'dip' (destination IP) of every web log entry submitted
+            (__main__.py), and
+          - as the replacement address when replacehoneypotip is '' or 'auto'
+            (read_config()).
+
+        Sources, in order:
+          1. The DShield myip API (MYIP_URL), waiting up to MYIP_TIMEOUT
+             seconds. The answer must be a valid IPv4 address.
+          2. 'honeypotip' from dshield.ini. install.sh fills it from the same
+             myip API and updatehoneypotip.sh refreshes it from cron, so it
+             is normally the sensor's public IP. It is used only if it is a
+             single, globally routable IPv4 address (not a CIDR range, and not
+             private, loopback, CGNAT or link-local), so an address a user put
+             there for translation is never reported as the sensor's own.
+          3. MYIP_LAST_RESORT ('127.0.0.1').
+
+        A warning is logged whenever 2 or 3 is used.
+
+        This method never raises. Before #336 a timeout or connection error
+        was re-raised, start() failed, and __main__.py retried start() every
+        10 seconds without end, so on a sensor where the API was slower than
+        the timeout the web honeypot never listened on :8000.
 
         Returns:
-            The public IP address as a string, or '127.0.0.1' if the request fails.
+            The public IPv4 address as a string.
+
+        Depends on:
+            - self._lookup_myip
+            - self._honeypotip_fallback
+        """
+        self.logger.debug("getmyip called")
+
+        api_ip = self._lookup_myip()
+        if api_ip is not None:
+            self.logger.debug(f"getmyip returned {api_ip} (myip API)")
+            return api_ip
+
+        ini_ip = self._honeypotip_fallback()
+        if ini_ip is not None:
+            self.logger.warning(f" - getmyip: myip API unavailable, using honeypotip {ini_ip} from dshield.ini")
+            return ini_ip
+
+        self.logger.warning(f" - getmyip: myip API unavailable and no usable honeypotip in dshield.ini, using {MYIP_LAST_RESORT}")
+        return MYIP_LAST_RESORT
+
+    def _lookup_myip(self) -> Optional[str]:
+        """
+        Asks the DShield myip API for this sensor's public IPv4 address.
+
+        Returns:
+            The address as a string, or None if the request fails, times out,
+            returns a non-200 status, or returns something that is not a valid
+            IPv4 address (for example an IPv6 address on a dual-stack sensor,
+            which the IPv4-only translation code cannot use).
 
         Depends on:
             - requests.get
+            - ipaddress.IPv4Address
         """
-        self.logger.debug("getmyip called")
         header = {
             'User-Agent': f'DShield WebHoneypot-{self.config.get("DShield","version",fallback="XX")}-{self.config.get("DShield","userid",fallback="blank")}'
             }
         try:
-            r = requests.get('https://www.dshield.org/api/myip?json', headers=header, timeout=5)
-            if r.status_code != 200:
-                self.logger.error(f" - Received status code {r.status_code} in response to getmyip request")
-                return_value = '127.0.0.1'
-            else:
-                return_value = r.json()['ip']
-            self.logger.debug(f"getmyip returned {return_value}")
-            return return_value
-        except Exception as e:
-            self.logger.exception(f" - Failed to get my IP: {e}")
-            raise Exception(e)
+            r = requests.get(MYIP_URL, headers=header, timeout=MYIP_TIMEOUT)
+        except requests.RequestException as e:
+            self.logger.warning(f" - myip API request failed: {e}")
+            return None
+
+        if r.status_code != 200:
+            self.logger.error(f" - Received status code {r.status_code} in response to getmyip request")
+            return None
+
+        try:
+            ip = str(r.json()['ip']).strip()
+            ipaddress.IPv4Address(ip)
+        except (ValueError, KeyError, TypeError) as e:
+            # ValueError covers both bad JSON and an address that is not IPv4.
+            self.logger.warning(f" - myip API returned no usable IPv4 address: {e}")
+            return None
+
+        return ip
+
+    def _honeypotip_fallback(self) -> Optional[str]:
+        """
+        Reads 'honeypotip' from dshield.ini for use as the sensor's public IP
+        when the myip API cannot be reached.
+
+        Returns:
+            The address as a string if it is a single, globally routable IPv4
+            address; otherwise None.
+
+        Depends on:
+            - self.config
+            - ipaddress.IPv4Address
+        """
+        value = self.config.get('DShield', 'honeypotip', fallback='').strip()
+        if not value:
+            self.logger.debug(" - honeypotip fallback: not set in dshield.ini")
+            return None
+        if '/' in value:
+            self.logger.debug(f" - honeypotip fallback: '{value}' is a range, not a single address")
+            return None
+        try:
+            ip = ipaddress.IPv4Address(value)
+        except ValueError:
+            self.logger.debug(f" - honeypotip fallback: '{value}' is not a valid IPv4 address")
+            return None
+        if not ip.is_global:
+            self.logger.debug(f" - honeypotip fallback: '{value}' is not a public address")
+            return None
+        return str(ip)
 
     def make_auth_header(self) -> str:
         """

@@ -152,6 +152,28 @@ a problem with your router configuration. Make sure the router is configured
 to expose the honeypot. The honeypot will not work if your ISP uses NAT and
 does not assign you a routable IP address
 
+If status.sh instead says "could not reach isc.sans.edu portcheck ...;
+exposure not tested", the check itself got no answer within 20 seconds, so
+nothing is known yet about your router. Check that the sensor can reach
+https://isc.sans.edu and run status.sh again later.
+
+## web honeypot not running (myip lookup)
+
+At start-up the web honeypot asks https://www.dshield.org/api/myip for the
+sensor's public IP. If that lookup fails or takes longer than 20 seconds, the
+agent now starts anyway: it uses `honeypotip` from dshield.ini (set by the
+installer and kept up to date by `updatehoneypotip.sh`) if it is a single
+public IPv4 address, and otherwise 127.0.0.1. Look for this warning in
+/srv/web/honeypot.log:
+
+```
+getmyip: myip API unavailable, using honeypotip <address> from dshield.ini
+```
+
+If you see the 127.0.0.1 version of that warning, run
+`sudo bin/updatehoneypotip.sh` and restart the web honeypot
+(`sudo systemctl restart web-honeypot`).
+
 ## webserver configuration
 
 most errors here are fixed with a reboot
