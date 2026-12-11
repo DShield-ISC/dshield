@@ -279,10 +279,18 @@ fi
 
 # no need to test if the server is exposed, if web honeypot is not running
 if [ ${TESTS['webhpotrunning']} -eq 1 ]; then
-  portcheck=$(curl -A "$useragent" -s 'https://isc.sans.edu/api/portcheck?json' --max-time 5)
+  # The portcheck API can take several seconds to answer. 5 s was too short
+  # on some sensors, and an empty answer was reported as "not exposed"
+  # (issue #336).
+  portcheck_timeout=20
+  portcheck=$(curl -A "$useragent" -s 'https://isc.sans.edu/api/portcheck?json' --max-time $portcheck_timeout)
   port=$(echo $portcheck | jq .port80 | tr -d '"')
   webconfig=$(echo $portcheck | jq .webconfig | tr -d '"')
-  if [[ "$port" == "open" ]]; then
+  if [[ -z "$portcheck" ]]; then
+    # No answer at all: the check could not run, so don't blame the firewall.
+    echo "${RED}ERROR${NC}: could not reach isc.sans.edu portcheck within ${portcheck_timeout} s; exposure not tested. try again later"
+    TESTS['exposed']=0
+  elif [[ "$port" == "open" ]]; then
     echo "${GREEN}OK${NC}: webserver exposed"
     TESTS['exposed']=1
   else
