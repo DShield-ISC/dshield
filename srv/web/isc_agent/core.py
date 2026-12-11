@@ -15,7 +15,7 @@ class RequestsLikeResponse(object):
         self.reason = response.reason
         self.headers = headers
         self.text = text
-    
+
     def json(self):
         """Mimic requests.Response.json()"""
         try:
@@ -31,7 +31,7 @@ def custom_get(url, headers=None):
     path = parsed_url.path or "/"
     if parsed_url.query:
         path += "?" + parsed_url.query
-    
+
     conn.request("GET", path, headers=headers or {})
     response = conn.getresponse()
     return RequestsLikeResponse(response, dict(response.getheaders()),response.read().decode())
@@ -43,7 +43,7 @@ def custom_post(url, msg={}, headers={}, timeout=None):
     path = parsed_url.path or "/"
 
     msg = json_module.dumps(msg)
-    
+
     conn.request("POST", path, body=msg, headers=headers or {})
     response = conn.getresponse()
     return RequestsLikeResponse(response,dict(response.getheaders()),response.read().decode())
@@ -75,6 +75,10 @@ def score_request(req, signature):
             value_to_match = value
         elif attribute == "method":
             attr_value = req.method
+            value_to_match = value
+        elif attribute == "body":
+            # The request body (POST/PUT data). Requests without a body score against an empty string.
+            attr_value = getattr(req, "body", "") or ""
             value_to_match = value
         elif attribute == "headers":
             # For headers, value can be "header_name" (contains/abesnt) or "header_name:pattern" or "pattern" (contains/absent)
