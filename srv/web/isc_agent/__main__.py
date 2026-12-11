@@ -37,7 +37,7 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
             super().__init__(*args,**kwargs)
         except ConnectionResetError as e:
             self.logger.debug(f"Connection Reset Error: {e}")
-    
+
     def send_response(self, code, message=None):
         """ This overrides the normal send_response which always includes a Server and Date Header."""
         """ Now it will send customized_server_string if it is set by .responder()"""
@@ -99,7 +99,7 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
 
         #Begin response and send status code
         self.send_response(status_code)
-    
+
         # Make sure required headers are in headers
         headers = resp.get("headers", {})
         headers["Content-Type"] = headers.get("Content-Type", "text/html")  # Default to text/html
@@ -107,19 +107,19 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
 
         # Apply customizations to headers and send them
         for key, value in headers.items():
-            if key == "Server":  #We already sent the server header in 
+            if key == "Server":  #We already sent the server header in
                 continue
             formatted_value = self.apply_customizations(value)
             self.send_header(key, formatted_value)
 
         #Send blank line between headers and body
         self.end_headers()
-    
+
         #send body
         self.wfile.write(body_bytes)
         pass
 
- 
+
     def handle_request(self):
         """
         Handles incoming HTTP requests.
@@ -132,11 +132,12 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
 
         # Simulate Flask request object for score_request compatibility
         class RequestShim:
-            def __init__(self, path, method, remote_addr, headers):
+            def __init__(self, path, method, remote_addr, headers, body=""):
                 self.path = path
                 self.method = method
                 self.remote_addr = remote_addr
                 self.headers = {k.replace("_", "-").title(): v for k, v in headers.items()}
+                self.body = body
                 self.args = {}
                 self.form = {}
                 self.cookies = {}
@@ -151,7 +152,12 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
             self.logger.exception("Post data unicode decode error for request from {remote_addr} Exception {e}")
             post_data = ''
 
-        best_score = -1
+        #Make the request body available to "body" signature rules in score_request()
+        request.body = post_data
+
+        #Start at 0 so that a signature that did not match (score 0) is never recorded as the best match.
+        #If nothing matches, best_signature stays None and the default response is used.
+        best_score = 0
         best_signature = None
 
         for signature in isc_agent.signatures:
@@ -262,7 +268,7 @@ if __name__ == "__main__":
         # File handler
         fh = logging.handlers.WatchedFileHandler("honeypot.log")
         fh.setLevel(logging.INFO)
-        fh.setFormatter(formatter)  
+        fh.setFormatter(formatter)
         logger.addHandler(fh)
     else:
         # Syslog handler
@@ -286,7 +292,7 @@ if __name__ == "__main__":
     parser.add_argument("-c", "--config", default=default_ini, help=f"Path to configuration file, Default is {default_ini}")
     parser.add_argument("-r", "--response", default="response_customizations.json", help="Response Customizations")
     parser.add_argument('-l', '--loglevel',  choices=['DEBUG', 'INFO', 'WARNING'], default='WARNING', help='Set the logging level (default: WARNING)')
-    #parser.add_argument('--local_responses', default='/srv/log/isc-agent.out', help='Path to record local response records  when "debug" is set to true in dshield.ini. (default: /srv/log/isc-agent.out)')  
+    #parser.add_argument('--local_responses', default='/srv/log/isc-agent.out', help='Path to record local response records  when "debug" is set to true in dshield.ini. (default: /srv/log/isc-agent.out)')
 
     args = parser.parse_args()
 
@@ -307,10 +313,10 @@ if __name__ == "__main__":
     #Set whether or not we are going to use local logging
     record_local_responses = config.get('plugin:tcp:http','enable_local_logs',fallback='false') == 'true'   #Its lowercase.
 
-    #Set local logfile path 
+    #Set local logfile path
     local_response_path = config.get('plugin:tcp:http','local_logs_file', fallback='/srv/log/isc-agent.out')
 
-    #Start the ISC Agent threats for queueing and submission   
+    #Start the ISC Agent threats for queueing and submission
     isc_agent = Agent(config)
 
     #Detect no internet connection and repeat until agent starts.
@@ -323,7 +329,7 @@ if __name__ == "__main__":
         else:
             break
 
-    
+
     # Load response customizations from file
     response_config = pathlib.Path(args.response)
     if response_config.is_file():
@@ -355,9 +361,9 @@ if __name__ == "__main__":
 
     if production:
         server_class = socketserver.ThreadingTCPServer  #Multithreaded
-    else: 
+    else:
         server_class = socketserver.TCPServer   #Single thread to make debugging easier
-    
+
     mode = "multi-threaded production" if production else "single-threaded debug"
     logger.info(f"Starting {mode} server at port {port}")
 
@@ -390,7 +396,7 @@ if __name__ == "__main__":
                 # Unexpected errors: log as ERROR with traceback
                 logger.error(f"Unexpected error from {client_address[0]}:{client_address[1]}", exc_info=True)
 
-    # Run serve_forever 
+    # Run serve_forever
     httpd = CustomServer(("", port), HoneypotRequestHandler)
     if production:
         httpd.daemon_threads = True
