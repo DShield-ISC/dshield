@@ -85,7 +85,7 @@ def score_request(req, signature):
             if ":" in value:
                 header_name, value_to_match = value.split(":", 1)
                 for k,v in req.headers.items():
-                    if k.lower() == header_name:
+                    if k.lower() == header_name.strip().lower():
                         attr_value = v
                         break
                 else:
@@ -107,11 +107,12 @@ def score_request(req, signature):
 
         # Apply the condition
         if condition == "regex":
-            if re.search(value_lower, attr_value_lower, re.IGNORECASE):
+            #Match the original pattern case-insensitively (lowercasing the pattern itself would turn \D, \S, \W etc. into \d, \s, \w)
+            if re.search(value_to_match, attr_value, re.IGNORECASE):
                 total_score += score
         elif condition == "contains":
             #If value_to_match is blank then the header listed in "value" just needs to exist in the request headers ie contain User-Agent
-            if attribute == "headers" and (value in [k.lower() for k in req.headers.keys()]) and not attr_value:
+            if attribute == "headers" and (value.strip().lower() in [k.lower() for k in req.headers.keys()]) and not attr_value:
                 total_score += score
             #Same with cookies
             elif attribute == "cookies" and (value in [k.lower() for k in req.cookies.keys()]) and not attr_value:
@@ -125,7 +126,7 @@ def score_request(req, signature):
             if attr_value_lower == value_lower:
                 total_score += score
         elif condition == "absent":
-            if attribute == "headers" and value not in [k.lower() for k in req.headers.keys()]:
+            if attribute == "headers" and value.strip().lower() not in [k.lower() for k in req.headers.keys()]:
                 total_score += score
             elif attribute == "cookies" and value not in [k.lower() for k in req.cookies.keys()]:
                 total_score += score
