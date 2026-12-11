@@ -27,6 +27,10 @@ from stunnel_manager import StunnelManager
 
 from core import score_request
 from agent import Agent
+from proxy import ProxyManager, ProxyRequest
+
+#Set in the main block. None means proxying is not available (for example in tests).
+proxy_mgr = None
 
 
 class HoneypotRequestHandler(BaseHTTPRequestHandler):
@@ -120,6 +124,32 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
         pass
 
 
+    def send_proxy_response(self, resp):
+        """
+        Sends a response that was obtained from a proxy target (see proxy.py) to the client.
+        Status, reason, and headers (including repeated ones such as Set-Cookie) are kept.
+        The Date header is refreshed on every response, so cached responses never carry an old date.
+        """
+        #Let the target's own Server header through (send_response only sends customized_server_string)
+        self.customized_server_string = None
+        no_body = self.command == "HEAD" or resp.status in (204, 304) or resp.status < 200
+
+        self.log_request(resp.status)
+        self.send_response_only(resp.status, resp.reason or None)
+        has_length = False
+        for key, value in resp.headers:
+            lkey = key.lower()
+            if lkey == "date":
+                value = self.date_time_string()
+            elif lkey == "content-length":
+                has_length = True    #only kept by the proxy for HEAD requests
+            self.send_header(key, value)
+        if not has_length and not no_body:
+            self.send_header("Content-Length", str(len(resp.body)))
+        self.end_headers()
+        if not no_body:
+            self.wfile.write(resp.body)
+
     def handle_request(self):
         """
         Handles incoming HTTP requests.
@@ -146,8 +176,9 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
 
         request = RequestShim(path, method, remote_addr, headers)
         content_length = int(request.headers.get('Content-Length',0))
+        raw_body = self.rfile.read(content_length)    #raw bytes are needed if the request is proxied
         try:
-            post_data = self.rfile.read(content_length).decode()
+            post_data = raw_body.decode()
         except UnicodeDecodeError as e:
             self.logger.exception("Post data unicode decode error for request from {remote_addr} Exception {e}")
             post_data = ''
@@ -168,19 +199,41 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
 
         self.logger.debug(f"Request: {method} {path} from {remote_addr} - Score: {best_score}")
 
-        if best_signature and best_score > 0:
-            response_id = random.choice(best_signature.get("responses", [1]))
+        #Proxy: if the signature has a "proxy" option (and proxying is enabled locally) try to get the answer
+        #from the proxy target. Old clients ignore "proxy" and use "responses", which is also our fallback.
+        proxy_type = None
+        proxy_result = None
+        proxied = False
+        if best_signature and best_score > 0 and proxy_mgr is not None and best_signature.get("proxy"):
+            try:
+                proxy_req = ProxyRequest(method, self.path, self.request_version, self.headers.items(),
+                                         raw_body, remote_addr)
+                outcome = proxy_mgr.handle(best_signature, proxy_req)
+                proxy_type, proxy_result = outcome.type, outcome.result
+                if outcome.response is not None:
+                    self.send_proxy_response(outcome.response)
+                    proxied = True
+            except Exception as e:
+                self.logger.exception(f"Error proxying request: {str(e)}")
+                proxy_result = proxy_result or "error"
+
+        response_id = None
+        if not proxied:
+            if best_signature and best_score > 0:
+                #An empty "responses" list would crash random.choice, fall back to the default response.
+                response_id = random.choice(best_signature.get("responses") or [1])
+            else:
+                response_id = 1   #Use response_id #1 as the default.
+
+            logger.info(f"Sending Response {response_id} matching signature {best_signature} for Request: {method} {path}")
+
+            #Respond to web requests
+            try:
+                self.responder(response_id)
+            except Exception as e:
+                self.logger.exception(f"Error Responding to client: {str(e)}")
         else:
-            response_id = 1   #Use response_id #1 as the default.
-
-        logger.info(f"Sending Response {response_id} matching signature {best_signature} for Request: {method} {path}")
-
-
-        #Respond to web requests
-        try:
-            self.responder(response_id)
-        except Exception as e:
-            self.logger.exception(f"Error Responding to client: {str(e)}")
+            logger.info(f"Sent proxied response ({proxy_type}/{proxy_result}) matching signature {best_signature} for Request: {method} {path}")
 
         #Record response for ISC
         log_data = {
@@ -193,9 +246,13 @@ class HoneypotRequestHandler(BaseHTTPRequestHandler):
             'data': post_data,
             'useragent': headers.get("User-Agent",""),
             'version': self.request_version,
-            'response_id': response_id,
             'signature_id': best_signature
         }
+        if not proxied:
+            log_data['response_id'] = response_id     #Responses served by a proxy are not logged
+        if proxy_type:
+            log_data['proxy_type'] = proxy_type
+            log_data['proxy_result'] = proxy_result
 
         try:
             isc_agent.add_to_queue(log_data)
@@ -315,6 +372,9 @@ if __name__ == "__main__":
 
     #Set local logfile path
     local_response_path = config.get('plugin:tcp:http','local_logs_file', fallback='/srv/log/isc-agent.out')
+
+    #Proxy (forward / reflect) support. Everything is disabled unless enabled in dshield.ini.
+    proxy_mgr = ProxyManager(config)
 
     #Start the ISC Agent threats for queueing and submission
     isc_agent = Agent(config)
